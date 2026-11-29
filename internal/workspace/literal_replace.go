@@ -48,7 +48,11 @@ func (w *Workspace) ReplaceLiteral(workspaceID ID, hits []LiteralHit, replacemen
 	return change, nil
 }
 
-// replaceInFile applies the descending occurrences of one file.
+// replaceInFile applies the descending occurrences of one file. The after
+// image is built in memory and written once, guarded by the revision that
+// was read, so either every occurrence in the file is replaced or none is:
+// a failure part-way can no longer leave earlier occurrences on disk while
+// the call reports that nothing changed.
 func (w *Workspace) replaceInFile(workspaceID ID, path string, occurrences []LiteralHit, replacement []byte, preview bool) (PlanStageFile, []string, error) {
 	read, err := w.Read(path)
 	if err != nil {
@@ -61,20 +65,13 @@ func (w *Workspace) replaceInFile(workspaceID ID, path string, occurrences []Lit
 		if hit.ByteStart < 0 || hit.ByteEnd > len(after) || hit.ByteEnd < hit.ByteStart {
 			return PlanStageFile{}, nil, fmt.Errorf("literal occurrence %s:%d is outside the document", path, hit.Line)
 		}
-		handle, rangeErr := w.NewRange(path, hit.ByteStart, hit.ByteEnd)
-		if rangeErr != nil {
-			return PlanStageFile{}, nil, rangeErr
-		}
-		if preview {
-			patches = append(patches, exactDiff(read.Path, before, after, hit.ByteStart, hit.ByteEnd, replacement).Patch)
-		} else {
-			applied, _, applyErr := w.ApplyReplace(workspaceID, handle, replacement)
-			if applyErr != nil {
-				return PlanStageFile{}, nil, applyErr
-			}
-			patches = append(patches, applied.Diff.Patch)
-		}
+		patches = append(patches, exactDiff(read.Path, before, after, hit.ByteStart, hit.ByteEnd, replacement).Patch)
 		after = append(append(append([]byte(nil), after[:hit.ByteStart]...), replacement...), after[hit.ByteEnd:]...)
+	}
+	if !preview {
+		if _, _, err := w.ApplyFile(workspaceID, path, read.Snapshot.Revision, FileReplace, after); err != nil {
+			return PlanStageFile{}, nil, err
+		}
 	}
 	return PlanStageFile{Path: read.Path, Before: before, After: after, BeforeExists: true, AfterExists: true, BeforeDisk: read.Snapshot.Disk, Patch: strings.Join(patches, "")}, patches, nil
 }
