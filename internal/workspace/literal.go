@@ -150,12 +150,19 @@ func normaliseWhitespace(content []byte) ([]byte, []int) {
 
 // originalSpan maps a normalised span back to original bytes, extending the
 // start back over the leading whitespace of its line so a multi-line match
-// covers whole lines the way the requested text did.
+// covers whole lines the way the requested text did. Whitespace that follows
+// other text on the line is not indentation and stays outside the span:
+// including it would make a retry with the reported actual text delete the
+// separator before the match.
 func originalSpan(content []byte, offsets []int, start, end int) (int, int) {
 	first := offsets[start]
 	last := offsets[end-1] + 1
-	for first > 0 && (content[first-1] == ' ' || content[first-1] == '\t') {
-		first--
+	indent := first
+	for indent > 0 && (content[indent-1] == ' ' || content[indent-1] == '\t') {
+		indent--
+	}
+	if indent == 0 || content[indent-1] == '\n' {
+		first = indent
 	}
 	return first, last
 }
@@ -168,7 +175,10 @@ func describeIndentation(requested, actual string) (string, bool, string) {
 	if len(wantLines) != len(haveLines) {
 		return "", false, "the text matches only after collapsing whitespace; use the exact document text"
 	}
-	prefix, added, uniform := "", false, true
+	// unprefixed records a non-blank line that matched with no indentation
+	// change; it is uniform with a prefix found on another line only if
+	// there is none, whichever line comes first.
+	prefix, added, uniform, unprefixed := "", false, true, false
 	for index := range wantLines {
 		want, have := wantLines[index], haveLines[index]
 		if strings.TrimSpace(want) == "" && strings.TrimSpace(have) == "" {
@@ -188,10 +198,15 @@ func describeIndentation(requested, actual string) (string, bool, string) {
 			uniform = false
 			break
 		}
-		if prefix == "" && !added && candidate == "" {
+		if candidate == "" {
+			unprefixed = true
+			if prefix != "" {
+				uniform = false
+				break
+			}
 			continue
 		}
-		if prefix != "" && (candidate != prefix || candidateAdded != added) {
+		if unprefixed || (prefix != "" && (candidate != prefix || candidateAdded != added)) {
 			uniform = false
 			break
 		}

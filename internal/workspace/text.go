@@ -1206,6 +1206,18 @@ func (w *Workspace) ApplyReplace(workspaceID ID, handle RangeHandle, replacement
 }
 
 func (w *Workspace) ApplyFile(workspaceID ID, path string, expected RevisionID, action FileAction, content []byte) (ExactDiff, DocumentSnapshot, error) {
+	return w.applyFile(workspaceID, path, expected, action, content, nil)
+}
+
+// applyFileFrom is ApplyFile for a write computed from bytes the caller
+// read: the file must still hold exactly preimage when it is reread for the
+// journal, so a concurrent change after the revision check is refused
+// rather than overwritten.
+func (w *Workspace) applyFileFrom(workspaceID ID, path string, expected RevisionID, preimage, content []byte) (ExactDiff, DocumentSnapshot, error) {
+	return w.applyFile(workspaceID, path, expected, FileReplace, content, preimage)
+}
+
+func (w *Workspace) applyFile(workspaceID ID, path string, expected RevisionID, action FileAction, content, preimage []byte) (ExactDiff, DocumentSnapshot, error) {
 	current, err := w.ValidateMutation(workspaceID, path, expected, ProviderLayer{})
 	if err != nil {
 		return ExactDiff{}, current, err
@@ -1217,6 +1229,9 @@ func (w *Workspace) ApplyFile(workspaceID ID, path string, expected RevisionID, 
 	_, before, err := inspectPath(absolute)
 	if err != nil {
 		return ExactDiff{}, current, err
+	}
+	if preimage != nil && !bytes.Equal(before, preimage) {
+		return ExactDiff{}, current, &Conflict{Code: ConflictDocumentChanged, Path: path, Expected: expected, Current: current.Revision}
 	}
 	preExists := current.Disk.Kind != ObjectMissing
 	postExists := action != FileDelete
