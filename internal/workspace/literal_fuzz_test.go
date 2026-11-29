@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -190,6 +191,48 @@ func checkNormalisedHits(t *testing.T, content, old string, match LiteralMatch) 
 		if strings.TrimSpace(adjusted[index]) != "" && adjusted[index] != actual[index] {
 			t.Fatalf("adjusting %q by %q gives line %q, document has %q", old, match.IndentPrefix, adjusted[index], actual[index])
 		}
+	}
+}
+
+// A whole-file replacement of the same length quotes the change it made, in
+// preview and on apply; it used to quote an empty span because the patch was
+// computed before the replacement was spliced in.
+func TestReplaceLiteralWholeFilePatchQuotesTheChange(t *testing.T) {
+	for _, preview := range []bool{true, false} {
+		workspace := literalWorkspace(t, map[string]string{"a.txt": "abc"})
+		match, err := workspace.LocateLiteral("a.txt", "abc")
+		if err != nil {
+			t.Fatal(err)
+		}
+		change, err := workspace.ReplaceLiteral(workspace.Identity().ID, match.Hits, []byte("XYZ"), preview)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if patch := change.Patches[0]; !strings.Contains(patch, `-"abc"`) || !strings.Contains(patch, `+"XYZ"`) {
+			t.Fatalf("preview=%v patch = %q", preview, patch)
+		}
+	}
+}
+
+// The single write of a literal replacement is bound to the bytes its after
+// image was computed from: if the file no longer holds them when it is
+// reread for the journal, the write is refused and the file left alone.
+func TestApplyFileFromRefusesChangedPreimage(t *testing.T) {
+	workspace := literalWorkspace(t, map[string]string{"a.txt": "current\n"})
+	read, err := workspace.Read("a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = workspace.applyFileFrom(workspace.Identity().ID, "a.txt", read.Snapshot.Revision, []byte("older\n"), []byte("after\n"))
+	var conflict *Conflict
+	if !errors.As(err, &conflict) || conflict.Code != ConflictDocumentChanged {
+		t.Fatalf("err = %v, want a document-changed conflict", err)
+	}
+	if after, _ := workspace.Read("a.txt"); string(after.Content) != "current\n" {
+		t.Fatalf("file changed to %q", after.Content)
+	}
+	if _, _, err := workspace.applyFileFrom(workspace.Identity().ID, "a.txt", read.Snapshot.Revision, read.Content, []byte("after\n")); err != nil {
+		t.Fatalf("matching preimage refused: %v", err)
 	}
 }
 

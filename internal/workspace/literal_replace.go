@@ -65,11 +65,12 @@ func (w *Workspace) replaceInFile(workspaceID ID, path string, occurrences []Lit
 		if hit.ByteStart < 0 || hit.ByteEnd > len(after) || hit.ByteEnd < hit.ByteStart {
 			return PlanStageFile{}, nil, fmt.Errorf("literal occurrence %s:%d is outside the document", path, hit.Line)
 		}
-		patches = append(patches, exactDiff(read.Path, before, after, hit.ByteStart, hit.ByteEnd, replacement).Patch)
-		after = append(append(append([]byte(nil), after[:hit.ByteStart]...), replacement...), after[hit.ByteEnd:]...)
+		next := append(append(append([]byte(nil), after[:hit.ByteStart]...), replacement...), after[hit.ByteEnd:]...)
+		patches = append(patches, exactDiff(read.Path, after, next, hit.ByteStart, hit.ByteEnd, replacement).Patch)
+		after = next
 	}
 	if !preview {
-		if _, _, err := w.ApplyFile(workspaceID, path, read.Snapshot.Revision, FileReplace, after); err != nil {
+		if _, _, err := w.applyFileFrom(workspaceID, path, read.Snapshot.Revision, before, after); err != nil {
 			return PlanStageFile{}, nil, err
 		}
 	}
